@@ -163,13 +163,20 @@ def main(argv=None):
 def index(out: Path, rows: list[dict], model: str) -> None:
     """out/index.html: one line per page read in this run, linking its viewer."""
     import html
+    from urllib.parse import quote
+
     old = out / "index.json"
     prev = {r["page"]: r for r in json.loads(old.read_text())} if old.exists() else {}
     prev.update({r["page"]: r for r in rows})
     old.write_text(json.dumps(list(prev.values()), indent=1))
-    trs = "".join(f'<tr><td><a href="{html.escape(p)}.html">{html.escape(p)}</a></td><td>{r["staves"]}</td>'
-                  f'<td>{r["systems"]}</td><td>{r["symbols"]}</td><td>{r["changes"]}</td>'
-                  f'<td><a href="{html.escape(p)}.musicxml">musicxml</a></td></tr>' for p, r in sorted(prev.items()))
+
+    def page_row(p: str, r: dict) -> str:
+        link = quote(p, safe="")
+        return (f'<tr><td><a href="{link}.html">{html.escape(p)}</a></td><td>{r["staves"]}</td>'
+                f'<td>{r["systems"]}</td><td>{r["symbols"]}</td><td>{r["changes"]}</td>'
+                f'<td><a href="{link}.musicxml">musicxml</a></td></tr>')
+
+    trs = "".join(page_row(p, r) for p, r in sorted(prev.items()))
     (out / "index.html").write_text(
         f'<!doctype html><meta charset="utf-8"><title>copisteria pages</title><style>body{{font:14px system-ui;'
         f'margin:20px}}td,th{{padding:3px 10px;border-bottom:1px solid #ddd;text-align:left}}</style>'
