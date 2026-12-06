@@ -142,14 +142,24 @@ def main(argv=None):
     ap.add_argument("--device", default="cpu")
     ap.add_argument("--detector", choices=sorted(DETECTORS), help="the symbol detector: 28m (default) or 2m (or COPISTERIA_DETECTOR)")
     a = ap.parse_args(argv)
+    if not a.pages and not a.pdf:
+        ap.error("provide at least one page image or --pdf")
+    if a.pdf:
+        lo, _, hi = a.range.partition("-")
+        range_error = "--range must be a positive page number or an ascending range (e.g. 1-4)"
+        try:
+            first, last = int(lo), int(hi or lo)
+        except ValueError:
+            ap.error(range_error)
+        if not 1 <= first <= last:
+            ap.error(range_error)
     if a.detector:
         import os
         os.environ["COPISTERIA_DETECTOR"] = a.detector
     pngs = [Path(p) for p in a.pages]
     if a.pdf:
         from .vision.page.scan import from_pdf
-        lo, _, hi = a.range.partition("-")
-        for n in range(int(lo), int(hi or lo) + 1):
+        for n in range(first, last + 1):
             pngs.append(from_pdf(a.pdf, n, ROOT / "out" / "pages").path)
     model = read.load_model(a.model, a.device)
     rows = []
