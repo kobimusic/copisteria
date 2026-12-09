@@ -168,7 +168,7 @@ def group_staves(lines: list[Line], tol: float = 0.25) -> list[Staff]:
     """Five lines at one spacing, sharing some x-extent, are a staff. Lines need not be consecutive in the
     list: a row between two staff lines that scored (a beam, the tail of a slur) lies half a spacing off
     every target and is simply not chosen. Among the staves ``_trials`` turns up the strongest (summed line
-    score) are taken first, and no line serves twice."""
+    score) are taken first, no line serves twice, and two staves never occupy overlapping vertical spans."""
     ys = np.array([line.y for line in lines])
     if len(ys) < 5:
         return []
@@ -184,9 +184,14 @@ def group_staves(lines: list[Line], tol: float = 0.25) -> list[Staff]:
         found.append((sum(line.score for line in run), members))
     used, staves = set(), []
     for _, members in sorted(found, key=lambda t: -t[0]):
-        if used.isdisjoint(members):
-            used.update(members)
-            staves.append(Staff(lines=[lines[m] for m in members]))
+        if not used.isdisjoint(members):
+            continue
+        cand = Staff(lines=[lines[m] for m in members])
+        if any(cand.top < o.bottom + 0.5 * min(cand.spacing, o.spacing) and
+               o.top < cand.bottom + 0.5 * min(cand.spacing, o.spacing) for o in staves):
+            continue
+        used.update(members)
+        staves.append(cand)
     return sorted(staves, key=lambda s: s.top)
 
 
