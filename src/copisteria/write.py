@@ -310,8 +310,11 @@ def _part_groups(rd: Reading, plans: list) -> list[tuple[int, int, str]]:
     return out
 
 
-def _bar_state(rd: Reading, staff: int, bar: int, prev: dict) -> dict:
-    """What the bar sets (its heads' readings) over what it carries from the bar before."""
+def _bar_state(rd: Reading, staff: int, bar: int, prev: dict, opening: bool = False) -> dict:
+    """What the bar sets (its heads' readings) over what it carries from the bar before.
+
+    When a clef change is printed inside the bar (after its first note or rest), the bar head may read that change as
+    the bar's own clef; keep the clef that opens the bar so notes before the change are not pitched under it."""
     si = rd.layout.staves[staff].bars[bar]
     r = rd.tok.get(si)
     state = dict(prev)
@@ -319,6 +322,21 @@ def _bar_state(rd: Reading, staff: int, bar: int, prev: dict) -> dict:
         for k in ("key", "time", "clef"):
             if r[k]["v"] is not None:
                 state[k] = r[k]["v"]
+        bar_clef = r["clef"]["v"]
+        if bar_clef is not None:
+            syms = [s for s in rd.layout.syms
+                    if s.staff == staff and s.bar == bar and _real(rd, s.i) and s.fam != "measure"]
+            notes_x = [s.cx for s in syms if _fam(_cls(rd, s.i)) in ("note", "rest")]
+            if notes_x:
+                first_x = min(notes_x)
+                clefs = sorted((s.cx, _clef_of_cls(_cls(rd, s.i))) for s in syms if _fam(_cls(rd, s.i)) == "clef")
+                pre = [c for x, c in clefs if x <= first_x]
+                mid = [c for x, c in clefs if x > first_x]
+                if bar_clef in mid and bar_clef not in pre:
+                    if pre:
+                        state["clef"] = pre[-1]
+                    elif not opening:
+                        state["clef"] = prev["clef"]
     return state
 
 
@@ -1308,7 +1326,7 @@ def write(rd: Reading, texts: list[dict] | None = None, title: str | None = None
                         m["staves"].append(None)
                         continue
                     j = bars[0]
-                    state[k_i] = _bar_state(rd, staff, j, state[k_i])
+                    state[k_i] = _bar_state(rd, staff, j, state[k_i], opening=first[k_i])
                     if first[k_i]:
                         first[k_i] = False
                         if opening is not None:
