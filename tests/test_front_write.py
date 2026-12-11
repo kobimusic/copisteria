@@ -383,3 +383,26 @@ def test_a_pale_opening_line_joins_two_staves_and_a_white_gap_does_not():
     pale = front.build(dets, 620, 360, image=Image.fromarray(page))
     assert [len(sy.staves) for sy in white.systems] == [1, 1]
     assert [len(sy.staves) for sy in pale.systems] == [2]
+
+
+def test_a_mid_bar_clef_change_does_not_re_clef_notes_before_it():
+    dets = staff_row(100, [0, 150, 300]) + [
+        det("note_quarter", (70, 115, 80, 125), staff_position=0),
+        det("note_quarter", (170, 115, 180, 125), staff_position=0),
+        det("clef_G2", (205, 100, 215, 140)),
+        det("note_quarter", (245, 115, 255, 125), staff_position=0),
+    ]
+    L = front.build(dets, 400, 300)
+    tok = _tokens(L, clef=lambda s: "G2" if s.box[0] >= 150 else "F4")
+    for s in L.syms:
+        if s.fam == "clef":
+            tok[s.i] = {"real": {"p": 1.0, "det": 1.0, "ev": 0}, "cls": {"v": "clef_G2"}}
+    root = ET.fromstring(write.write(_reading(L, tok)).split("\n", 2)[2])
+    m2 = root.findall("part/measure")[1]
+    assert [(p.findtext("step"), p.findtext("octave")) for p in m2.findall("note/pitch")] == [
+        ("D", "3"), ("B", "4")
+    ]
+    clefs = m2.findall(".//clef")
+    assert len(clefs) == 1 and (clefs[0].findtext("sign"), clefs[0].findtext("line")) == ("G", "2")
+    tags = [el.tag for el in m2]
+    assert tags.index("note") < tags.index("attributes")
