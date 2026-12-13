@@ -612,15 +612,19 @@ def _attach(rd: Reading, built: list, plans: list, texts: list, place: list, mas
     L = rd.layout
     slot = {k: p for at in place for p, k in at.items()}       # staff -> its place in the fullest system
     notes_on: dict[int, list] = {}                 # staff -> its note events (originals only), in system order
-    for measures in built:
-        for m in measures:
+    bar_of: dict[int, dict] = {}
+    ev_pos: dict[int, tuple[int, int, int, int]] = {}
+    for p_i, measures in enumerate(built):
+        for m_i, m in enumerate(measures):
             for st in m["staves"]:
                 if st is None:
                     continue
-                for evs in st["voices"].values():
-                    for e in evs:
+                for v, evs in sorted(st["voices"].items()):
+                    for ei, e in enumerate(evs):
                         if e.kind == "note" and not e.copied and e.si >= 0:
                             notes_on.setdefault(L.syms[e.si].staff, []).append(e)
+                            bar_of[id(e)] = st
+                            ev_pos[id(e)] = (p_i, m_i, v, ei)
     for evs in notes_on.values():
         evs.sort(key=lambda e: e.x)
     sym = L.syms
@@ -694,17 +698,35 @@ def _attach(rd: Reading, built: list, plans: list, texts: list, place: list, mas
             ls = sym[e.si]
             return abs(ls.cx - x) / sp + 0.5 * abs(ls.cy - yend) / sp
 
-        a = min(cand, key=lambda e: cost(e, c.box[0]))
-        z = min(cand, key=lambda e: cost(e, c.box[2]))
-        if abs(sym[a.si].cx - c.box[0]) > 2.5 * sp:
+        # prefer a pair in one voice; fall back across voices only when it keeps XML order
+        left = [e for e in cand if abs(sym[e.si].cx - c.box[0]) <= 2.5 * sp]
+        if not left:
             continue                                 # a curve's tail from the system before: drawn there
-        if abs(sym[z.si].cx - c.box[2]) > 2.5 * sp:
-            if c.box[2] < st.x1 - 3 * sp:
-                continue
-            nxt = _next_system_first(L, notes_on, c.staff, place)   # runs off the system: to the next one's first note
-            if nxt is None:
-                continue
-            z = nxt
+        right = [e for e in cand if abs(sym[e.si].cx - c.box[2]) <= 2.5 * sp]
+        same_pairs = []
+        for v in {e.voice for e in left}:
+            lv_ = [e for e in left if e.voice == v]
+            rv_ = [e for e in right if e.voice == v]
+            if lv_ and rv_:
+                av = min(lv_, key=lambda e: cost(e, c.box[0]))
+                zv = min(rv_, key=lambda e: cost(e, c.box[2]))
+                if av is not zv and ev_pos[id(av)] < ev_pos[id(zv)]:
+                    same_pairs.append((cost(av, c.box[0]) + cost(zv, c.box[2]), av, zv))
+        if same_pairs:
+            _, a, z = min(same_pairs, key=lambda t: t[0])
+        else:
+            a = min(left, key=lambda e: cost(e, c.box[0]))
+            if right:
+                z = min(right, key=lambda e: cost(e, c.box[2]))
+                if ev_pos[id(a)] >= ev_pos[id(z)]:
+                    continue
+            else:
+                if c.box[2] < st.x1 - 3 * sp:
+                    continue
+                nxt = _next_system_first(L, notes_on, c.staff, place, voice=a.voice)
+                if nxt is None:
+                    continue
+                z = nxt
         if a is z:
             continue
         if a.tie and a.step == z.step and a.octave == z.octave:
@@ -714,6 +736,16 @@ def _attach(rd: Reading, built: list, plans: list, texts: list, place: list, mas
         nums.setdefault(c.staff, []).append((order[id(z)], num))
         a.slurs.append(("start", num))
         z.slurs.append(("stop", num))
+
+    def place_span(a, z, sp_val: float, start_dir, stop_dir) -> None:
+        # same-bar spans starting in a later voice write stop (voice 1) before start unless moved to dirs
+        st_a = bar_of[id(a)]
+        if st_a is bar_of[id(z)] and a.voice > z.voice:
+            st_a["dirs"].append((a.x, *start_dir))
+            st_a["dirs"].append((z.x + 0.5 * sp_val + 1e-3, *stop_dir))
+        else:
+            a.pre.append(start_dir)
+            z.post.append(stop_dir)
 
     for s in spanners:
         c = _cls(rd, s.i)
@@ -730,13 +762,12 @@ def _attach(rd: Reading, built: list, plans: list, texts: list, place: list, mas
             if inside:
                 for e in inside:
                     e.octave += shift
-                inside[0].pre.append(("octave", (typ, size), shift < 0))
-                inside[-1].post.append(("octave", ("stop", size), shift < 0))
+                place_span(inside[0], inside[-1], sp, ("octave", (typ, size), shift < 0),
+                           ("octave", ("stop", size), shift < 0))
         elif c == "pedal":
             inside = [e for e in evs if s.box[0] - sp <= sym[e.si].cx <= s.box[2] + sp]
             if inside:
-                inside[0].pre.append(("pedal", "start", True))
-                inside[-1].post.append(("pedal", "stop", True))
+                place_span(inside[0], inside[-1], sp, ("pedal", "start", True), ("pedal", "stop", True))
         elif c in ("repeatMark_segno", "repeatMark_coda") and evs:
             e = min(evs, key=lambda e: abs(sym[e.si].cx - s.cx))
             e.pre.append(("segno" if c.endswith("segno") else "coda", None, False))
@@ -765,9 +796,10 @@ def _attach(rd: Reading, built: list, plans: list, texts: list, place: list, mas
                 e.pre.append(("words", str(t["text"]).strip(), below))
                 continue
             # "cresc. - - - -": the word with its dashes, which stop at the last note they reach
-            e.pre.append(("words_dashes", str(t["text"]).strip(), below))
             reached = [n for n in notes_on[k] if sym[n.si].cx <= end]
-            (max(reached, key=lambda n: sym[n.si].cx) if reached else e).post.append(("dashes_stop", None, below))
+            z = max(reached, key=lambda n: sym[n.si].cx) if reached else e
+            place_span(e, z, L.staves[k].sp, ("words_dashes", str(t["text"]).strip(), below),
+                       ("dashes_stop", None, below))
 
 
 def _dashes_after(mask, box, sp: float) -> float | None:
@@ -805,7 +837,7 @@ def _dashes_after(mask, box, sp: float) -> float | None:
     return float(xa + dashes[-1][1]) if len(dashes) >= 2 else None
 
 
-def _next_system_first(L, notes_on, staff: int, place: list):
+def _next_system_first(L, notes_on, staff: int, place: list, voice: int | None = None):
     """The first note of the same place (the same part's staff) in the next system, if there is one."""
     st = L.staves[staff]
     if st.system + 1 >= len(L.systems):
@@ -815,6 +847,10 @@ def _next_system_first(L, notes_on, staff: int, place: list):
     if k is None:
         return None
     evs = notes_on.get(k, [])
+    if voice is not None:
+        same = next((e for e in evs if e.voice == voice), None)
+        if same is not None:
+            return same
     return evs[0] if evs else None
 
 
@@ -1498,7 +1534,7 @@ def write(rd: Reading, texts: list[dict] | None = None, title: str | None = None
                         _sub(_sub(meas, "backup"), "duration", units(pos_q))
                         pos_q = Fraction(0)
                     voice_no = v + 4 * (staff_no - 1)
-                    dirs = sorted(st["dirs"]) if v_i == 0 else []
+                    dirs = sorted(st["dirs"], key=lambda d: d[0]) if v_i == 0 else []
                     # a chord member's directions go with its chord's root: written between the root and a
                     # <chord/> note they would break the chord (the member read as the next note, time shifted)
                     # (pre-directions before the root, post-directions after the chord's last note)
