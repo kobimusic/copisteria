@@ -383,3 +383,80 @@ def test_a_pale_opening_line_joins_two_staves_and_a_white_gap_does_not():
     pale = front.build(dets, 620, 360, image=Image.fromarray(page))
     assert [len(sy.staves) for sy in white.systems] == [1, 1]
     assert [len(sy.staves) for sy in pale.systems] == [2]
+
+
+def test_cross_voice_spanners_and_slurs_keep_start_before_stop():
+    import numpy as np
+    # one 4/4 bar: voice 2 opens slightly left (x=40) and ends at x=200; voice 1 spans x=46..160
+    notes = ((40, 2, "note_half", 120), (46, 1, "note_half", 110),
+             (160, 1, "note_half", 110), (200, 2, "note_half", 120))
+    dets = staff_row(100, [0, 260]) + [det("meterSig_4_4", (10, 100, 20, 140))] + \
+        [det(cls, (x - 5, y - 5, x + 5, y + 5), staff_position=0) for x, _, cls, y in notes] + \
+        [det("pedal", (35, 148, 165, 160)),
+         det("octave_8a", (35, 85, 165, 97)),
+         det("curve", (40, 102, 160, 108))]
+    L = front.build(dets, 300, 220)
+    real = {"real": {"p": 1.0, "det": 1.0, "ev": 0}}
+    tok = {}
+    voices = {round(x): v for x, v, _, _ in notes}
+    for s in L.syms:
+        if s.fam == "measure":
+            tok[s.i] = {**real, "cls": {"v": "measure"}, "key": {"v": 0}, "time": {"v": "4/4"}, "clef": {"v": "G2"}}
+        elif s.fam == "meterSig":
+            tok[s.i] = {**real, "cls": {"v": "meterSig_4_4"}}
+        elif s.cls in ("pedal", "octave_8a", "curve"):
+            tok[s.i] = {**real, "cls": {"v": s.cls}}
+        else:
+            tok[s.i] = {**real, "cls": {"v": "note_half"}, "dots": {"v": 0}, "pos": {"v": 0},
+                        "voice": {"v": voices[round(s.cx)]}, "tup": {"v": "none"}, "alter": {"v": 0},
+                        "grace": {"v": "none"}, "chord": 0.0, "tie": 0.0}
+    page = np.full((220, 300), 255, np.uint8)
+    for dx in range(72, 162, 12):                     # dashes after "cresc." from x=35..65 past voice 1 at x=160
+        page[149:151, dx:dx + 6] = 0
+    texts = [{"role": "dir", "text": "cresc.", "xyxy": [35, 142, 65, 154]}]
+    root = ET.fromstring(write.write(_reading(L, tok), texts=texts, image=page).split("\n", 2)[2])
+    meas = root.find(".//measure")
+    pedals = [el.get("type") for el in meas.findall(".//pedal")]
+    octs = [el.get("type") for el in meas.findall(".//octave-shift")]
+    dashes = [el.get("type") for el in meas.findall(".//dashes")]
+    slurs = [el.get("type") for el in meas.findall(".//slur")]
+    assert pedals == ["start", "stop"]
+    assert octs == ["down", "stop"]
+    assert dashes == ["start", "stop"]
+    assert slurs == ["start", "stop"]
+    # stops placed in dirs must sit after voice 1's second note (x=160), not before it
+    children = list(meas)
+    v1_last = max(i for i, ch in enumerate(children) if ch.tag == "note" and ch.findtext("voice") == "1")
+    assert next(i for i, ch in enumerate(children) if ch.find(".//pedal[@type='stop']") is not None) > v1_last
+    assert next(i for i, ch in enumerate(children) if ch.find(".//octave-shift[@type='stop']") is not None) > v1_last
+    assert next(i for i, ch in enumerate(children) if ch.find(".//dashes[@type='stop']") is not None) > v1_last
+    assert all(el.findtext("voice") == "1" for el in meas.findall("note") if el.find(".//slur") is not None)
+
+
+def test_same_voice_pedal_in_voice_two_is_not_collapsed_to_bar_end():
+    # voice 1 holds a whole note while voice 2 moves in quarters under a pedal on beats 3-4
+    dets = staff_row(100, [0, 260]) + [det("meterSig_4_4", (10, 100, 20, 140)),
+                                       det("note_whole", (40, 110, 50, 120), staff_position=0)] + \
+        [det("note_quarter", (x - 5, 125, x + 5, 135), staff_position=0) for x in (40, 90, 140, 190)] + \
+        [det("pedal", (135, 148, 195, 160))]
+    L = front.build(dets, 300, 200)
+    real = {"real": {"p": 1.0, "det": 1.0, "ev": 0}}
+    tok = {}
+    for s in L.syms:
+        if s.fam == "measure":
+            tok[s.i] = {**real, "cls": {"v": "measure"}, "key": {"v": 0}, "time": {"v": "4/4"}, "clef": {"v": "G2"}}
+        elif s.fam == "meterSig":
+            tok[s.i] = {**real, "cls": {"v": "meterSig_4_4"}}
+        elif s.cls == "pedal":
+            tok[s.i] = {**real, "cls": {"v": "pedal"}}
+        else:
+            whole = s.cls == "note_whole"
+            tok[s.i] = {**real, "cls": {"v": s.cls}, "dots": {"v": 0}, "pos": {"v": 0},
+                        "voice": {"v": 1 if whole else 2}, "tup": {"v": "none"}, "alter": {"v": 0},
+                        "grace": {"v": "none"}, "chord": 0.0, "tie": 0.0}
+    meas = ET.fromstring(write.write(_reading(L, tok)).split("\n", 2)[2]).find(".//measure")
+    children = list(meas)
+    p_start = next(i for i, ch in enumerate(children) if ch.find(".//pedal[@type='start']") is not None)
+    p_stop = next(i for i, ch in enumerate(children) if ch.find(".//pedal[@type='stop']") is not None)
+    notes_between = [ch for ch in children[p_start:p_stop] if ch.tag == "note"]
+    assert len(notes_between) == 2 and all(n.findtext("voice") == "2" for n in notes_between)
