@@ -383,3 +383,113 @@ def test_a_pale_opening_line_joins_two_staves_and_a_white_gap_does_not():
     pale = front.build(dets, 620, 360, image=Image.fromarray(page))
     assert [len(sy.staves) for sy in white.systems] == [1, 1]
     assert [len(sy.staves) for sy in pale.systems] == [2]
+
+
+def test_written_octaves_are_clamped_to_musicxml_range():
+    dets = staff_row(100, [0, 200]) + [
+        det("note_quarter", (40, 115, 50, 125), staff_position=-20),
+        det("note_quarter", (90, 115, 100, 125), staff_position=20),
+        det("note_quarter", (140, 115, 150, 125), staff_position=0),
+    ]
+    L = front.build(dets, 300, 300)
+    tok = _tokens(L, clef=lambda s: "F4_15b")
+    for s in L.syms:
+        if s.fam == "note":
+            tok[s.i]["pos"]["v"] = -20 if s.cx < 70 else (70 if s.cx < 120 else 0)
+    root = ET.fromstring(write.write(_reading(L, tok)).split("\n", 2)[2])
+    octaves = [int(el.text) for el in root.findall(".//note/pitch/octave")]
+    assert octaves == [0, 9, 1]
+
+
+def _octave_spanner_notes(texts, spanner_box=(40, 76, 160, 88), image=None):
+    dets = staff_row(100, [0, 200]) + [
+        det("note_quarter", (50, 115, 60, 125), staff_position=0),
+        det("note_quarter", (120, 115, 130, 125), staff_position=0),
+        det("octave_8a", spanner_box),
+    ]
+    L = front.build(dets, 300, 300)
+    tok = _tokens(L)
+    for s in L.syms:
+        if s.cls == "octave_8a":
+            tok[s.i] = {"real": {"p": 1.0, "det": 1.0, "ev": 0}, "cls": {"v": "octave_8a"}}
+    root = ET.fromstring(write.write(_reading(L, tok), texts=texts, image=image).split("\n", 2)[2])
+    octaves = [int(el.text) for el in root.findall(".//note/pitch/octave")]
+    shifts = root.findall(".//octave-shift")
+    return octaves, shifts
+
+
+def test_expression_dash_does_not_trigger_octave_shift():
+    import numpy as np
+    from PIL import Image
+
+    # "rall." right at the start of an octave_8a box: ignored, notes stay in octave 4
+    octs, shifts = _octave_spanner_notes([{"text": "rall.", "xyxy": [20, 75, 45, 89], "role": "dir"}])
+    assert octs == [4, 4] and shifts == []
+
+    # explicit "8va" at the start: kept, notes shift to octave 5
+    octs, shifts = _octave_spanner_notes([{"text": "8va", "xyxy": [25, 75, 45, 89], "role": "dir"}])
+    assert octs == [5, 5] and len(shifts) == 2
+
+    # "rall." mid-span (not at the spanner's start) or on the opposite side of the staff: real 8va kept
+    octs, shifts = _octave_spanner_notes([{"text": "rall.", "xyxy": [100, 75, 125, 89], "role": "dir"}])
+    assert octs == [5, 5] and len(shifts) == 2
+    octs, shifts = _octave_spanner_notes([{"text": "rall.", "xyxy": [20, 152, 45, 166], "role": "dir"}])
+    assert octs == [5, 5] and len(shifts) == 2
+
+    # any non-octave direction word followed by dashes in the ink: ignored as octave shift
+    page = np.full((300, 300), 255, np.uint8)
+    page[81:83, 52:62] = 0
+    page[81:83, 72:82] = 0
+    page[81:83, 92:102] = 0
+    octs, shifts = _octave_spanner_notes(
+        [{"text": "molto", "xyxy": [15, 75, 45, 89], "role": "dir"}],
+        image=Image.fromarray(page),
+    )
+    assert octs == [4, 4] and shifts == []
+
+
+def test_split_choir_and_braced_piano_systems_merge_when_barlines_align():
+    import numpy as np
+    from PIL import Image
+
+    def draw_score(piano_xs, choir_tops=(60, 140), piano_tops=(260, 340), brace_choir=False):
+        page = np.full((460, 620), 255, np.uint8)
+        choir_xs = [60, 220, 390, 560]
+        for top in choir_tops:
+            for y in range(top, top + 50, 10):
+                page[y, 60:560] = 0
+        for x in (60, 220, 390, 559):
+            page[choir_tops[0]:choir_tops[-1] + 41, x] = 0           # choir barlines; gap above piano is white
+        for top in piano_tops:
+            for y in range(top, top + 50, 10):
+                page[y, piano_xs[0]:piano_xs[-1]] = 0
+        for x in piano_xs:
+            page[piano_tops[0]:piano_tops[-1] + 41, min(x, 619)] = 0  # grand-staff barlines across RH+LH
+        dets = [d for top in choir_tops for d in staff_row(top, choir_xs)] + \
+            [d for top in piano_tops for d in staff_row(top, piano_xs)] + \
+            [det("grpSym_brace", (45, piano_tops[0], 58, piano_tops[-1] + 40))]
+        for top in choir_tops:
+            for a, b in zip(choir_xs, choir_xs[1:]):
+                cx = (a + b) / 2
+                dets.append(det("note_quarter", (cx - 5, top + 15, cx + 5, top + 25), staff_position=0))
+        for top in piano_tops:
+            for a, b in zip(piano_xs, piano_xs[1:]):
+                cx = (a + b) / 2
+                dets.append(det("note_quarter", (cx - 5, top + 15, cx + 5, top + 25), staff_position=0))
+        if len(choir_tops) == 2:
+            cls = "grpSym_brace" if brace_choir else "grpSym_bracket"
+            dets.append(det(cls, (45, choir_tops[0], 58, choir_tops[-1] + 40)))
+        return front.build(dets, 620, 460, image=Image.fromarray(page))
+
+    # bracketed choir + braced piano with aligned barlines and white gap -> merged into one 4-staff system
+    merged = draw_score([60, 220, 390, 560])
+    assert [sy.staves for sy in merged.systems] == [[0, 1, 2, 3]]
+    assert [(st.system, st.pos) for st in merged.staves] == [(0, 0), (0, 1), (0, 2), (0, 3)]
+
+    # misaligned barlines -> stays two separate systems
+    unaligned = draw_score([60, 260, 430, 560])
+    assert [sy.staves for sy in unaligned.systems] == [[0, 1], [2, 3]]
+
+    # two stacked braced piano systems -> never merged even with identical barlines
+    stacked_piano = draw_score([60, 220, 390, 560], brace_choir=True)
+    assert [sy.staves for sy in stacked_piano.systems] == [[0, 1], [2, 3]]

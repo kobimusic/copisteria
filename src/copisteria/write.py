@@ -56,6 +56,11 @@ ORNAMENT = {"trill": "trill-mark", "mordent": "mordent"}
 AFTER_MARK = {"breath": "breath-mark", "caesura": "caesura"}
 OCTAVE = {"octave_8a": (1, "down", 8), "octave_8b": (-1, "up", 8), "octave_15a": (2, "down", 15),
           "octave_15b": (-2, "up", 15)}
+EXPRESSION_DASH_RE = re.compile(
+    r"\b(rall|rit|ritard|cresc|dim|decresc|accel|allarg|string|poco|smorz|morendo)\b\.?",
+    re.IGNORECASE,
+)
+OCTAVE_TEXT_RE = re.compile(r"\b(8|8a|8b|8va|8vb|15|15ma|15mb|loco)\b", re.IGNORECASE)
 BEAM_LEVEL = {"eighth": 1, "16th": 2, "32nd": 3, "64th": 4, "128th": 5}
 BAR_RIGHT = {"barLine_double": "light-light", "barLine_final": "light-heavy", "barLine_repeat_end": "light-heavy",
              "barLine_dashed": "dashed", "barLine_dotted": "dotted"}
@@ -603,6 +608,39 @@ def _drawn_ties(rd: Reading, pairs: list) -> set:
 BEAM_REACH = 0.7                # how far past a beam box's ends a stem may stand (staff spaces)
 
 
+def _octave_is_expression_dash(s, st, texts: list, mask=None) -> bool:
+    """Whether an octave spanner starts at an expression word whose dashed line the detector read as an octave
+    line (``rall. - - - -``, ``cresc. - - - -``). Kept whenever an explicit octave token (``8``, ``8va``, ``8vb``,
+    ``15ma``) sits at the spanner's start, or when no expression word starts it on the same side of the staff."""
+    if not texts:
+        return False
+    sp = st.sp
+    below = s.cy > st.mid
+    near_start = []
+    for t in texts:
+        if t.get("role") in NOT_NAMES or t.get("role") == "lyric" or "xyxy" not in t:
+            continue
+        word = str(t.get("text", "")).strip()
+        if not word:
+            continue
+        tx0, ty0, tx1, ty1 = t["xyxy"]
+        tcy = (ty0 + ty1) / 2
+        if (tcy > st.mid) != below or abs(tcy - s.cy) > 2.5 * sp:
+            continue
+        if tx0 - sp <= s.box[0] <= tx1 + 4 * sp:
+            near_start.append((word, t["xyxy"]))
+    if not near_start:
+        return False
+    if any(OCTAVE_TEXT_RE.search(word) for word, _ in near_start):
+        return False
+    for word, box in near_start:
+        if EXPRESSION_DASH_RE.search(word):
+            return True
+        if mask is not None and _dashes_after(mask, box, sp) is not None:
+            return True
+    return False
+
+
 def _attach(rd: Reading, built: list, plans: list, texts: list, place: list, mask=None) -> None:
     """Page-wide marks attached to the notes they belong to, by position: beams (the notes under a beam box,
     levels from their types), slurs (the notes nearest a curve's two ends, unless the model read that curve's
@@ -725,6 +763,8 @@ def _attach(rd: Reading, built: list, plans: list, texts: list, place: list, mas
                 if s.box[2] - 0.5 * sp <= ls.cx <= s.box[2] + 3 * sp and s.box[1] - sp <= ls.cy <= s.box[3] + sp:
                     e.arpeggiate = True
         elif c in OCTAVE or c == "octave_8":
+            if _octave_is_expression_dash(s, L.staves[s.staff], texts, mask):
+                continue
             shift, typ, size = OCTAVE.get(c, (1, "down", 8) if s.cy < L.staves[s.staff].mid else (-1, "up", 8))
             inside = [e for e in evs if s.box[0] - sp <= sym[e.si].cx <= s.box[2] + sp]
             if inside:
@@ -1635,13 +1675,13 @@ def _note(meas, e: Event, dur: int, voice: int, staff_no, whole_rest: bool = Fal
         _sub(ne, "rest", **({"measure": "yes"} if e.kind == "mrest" else {}))
     elif e.unpitched:
         up = _sub(ne, "unpitched")
-        _sub(up, "display-step", e.step); _sub(up, "display-octave", e.octave)
+        _sub(up, "display-step", e.step); _sub(up, "display-octave", max(0, min(9, e.octave)))
     else:
         p = _sub(ne, "pitch")
         _sub(p, "step", e.step)
         if e.alter:
             _sub(p, "alter", e.alter)
-        _sub(p, "octave", e.octave)
+        _sub(p, "octave", max(0, min(9, e.octave)))
     if e.grace == "none":
         _sub(ne, "duration", dur)
     if e.tie_stop:

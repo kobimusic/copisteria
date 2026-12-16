@@ -337,6 +337,18 @@ def _braced(syms: list[Sym], a: Staff, b: Staff) -> bool:
     return False
 
 
+def _has_brace(syms: list[Sym], a: Staff, b: Staff) -> bool:
+    """Whether a keyboard brace (``grpSym_brace``, not a choir bracket) spans staves ``a`` and ``b``."""
+    for s in syms:
+        if s.cls != "grpSym_brace" or s.p < GRP_MIN_P:
+            continue
+        x0, y0, x1, y1 = s.box
+        if y0 <= a.mid + a.sp and y1 >= b.mid - b.sp and x1 >= min(a.x0, b.x0) - 6 * a.sp and \
+                x0 <= min(a.x0, b.x0) + 3 * a.sp:
+            return True
+    return False
+
+
 INK_LINK = 0.85               # share of the gap a vertical ink run must cover to join two staves
 INK_SPLIT = 0.4               # below this (and no bar line through the gap): two systems
 STAFF_PAPER_TOL = 0.04        # near-white this close to the paper (of the way to the ink) is paper where a staff's
@@ -565,7 +577,71 @@ def _systems(syms: list[Sym], staves: list[Staff], gray=None, ink: bool = False,
                 row.append(max(range(len(rb)), key=lambda j: ov[j]))
             cols.append(row)
         sy.columns = cols
-    return systems
+    return _merge_split_braced_systems(syms, staves, systems)
+
+
+def _merge_split_braced_systems(syms: list[Sym], staves: list[Staff], systems: list[System]) -> list[System]:
+    """Rejoin an unbraced upper group (e.g. choir staves) with an immediately following braced two-staff keyboard
+    pair when the gap between them broke the system's left opening line, yet both share identical bar count,
+    margins, and aligned internal bar lines."""
+    if len(systems) < 2:
+        return systems
+
+    def has_keyboard_brace(sy: System) -> bool:
+        return any(_has_brace(syms, staves[a], staves[b]) for a, b in zip(sy.staves, sy.staves[1:]))
+
+    def bar_starts(sy: System) -> list[float] | None:
+        rows = [[syms[i].box[0] for i in staves[k].bars] for k in sy.staves if staves[k].bars]
+        if not rows:
+            return None
+        n_bars = len(rows[0])
+        if n_bars < 2 or any(len(r) != n_bars for r in rows):
+            return None
+        return [sorted(r[b] for r in rows)[len(rows) // 2] for b in range(n_bars)]
+
+    out: list[System] = []
+    idx = 0
+    merged = False
+    while idx < len(systems):
+        cur = systems[idx]
+        if idx + 1 < len(systems):
+            nxt = systems[idx + 1]
+            if (len(cur.staves) >= 1 and len(nxt.staves) == 2
+                    and not has_keyboard_brace(cur)
+                    and _has_brace(syms, staves[nxt.staves[0]], staves[nxt.staves[1]])):
+                cb, nb = bar_starts(cur), bar_starts(nxt)
+                if cb is not None and nb is not None and len(cb) == len(nb) and (len(cur.staves) >= 2 or len(cb) >= 3):
+                    sp = sum(staves[k].sp for k in cur.staves + nxt.staves) / (len(cur.staves) + len(nxt.staves))
+                    cx0 = min(staves[k].x0 for k in cur.staves)
+                    cx1 = max(staves[k].x1 for k in cur.staves)
+                    nx0 = min(staves[k].x0 for k in nxt.staves)
+                    nx1 = max(staves[k].x1 for k in nxt.staves)
+                    diffs = [nb[b] - cb[b] for b in range(1, len(cb))]
+                    med = sorted(diffs)[len(diffs) // 2]
+                    bars_align = (abs(diffs[0]) <= 0.5 * sp if len(diffs) == 1
+                                  else all(abs(d) <= 1.5 * sp for d in diffs) and
+                                  max(abs(d - med) for d in diffs) <= 0.6 * sp)
+                    if abs(cx0 - nx0) <= 3.0 * sp and abs(cx1 - nx1) <= 2.5 * sp and bars_align:
+                        cur.staves = cur.staves + nxt.staves
+                        ref = max(cur.staves, key=lambda k: (sum(not syms[i].synthetic for i in staves[k].bars),
+                                                             -sum(syms[i].synthetic for i in staves[k].bars)))
+                        rb = [syms[i].box for i in staves[ref].bars]
+                        cur.columns = [
+                            [max(range(len(rb)), key=lambda j: min(syms[i].box[2], rb[j][2]) - max(syms[i].box[0], rb[j][0]))
+                             for i in staves[k].bars]
+                            for k in cur.staves
+                        ]
+                        out.append(cur)
+                        merged = True
+                        idx += 2
+                        continue
+        out.append(cur)
+        idx += 1
+    if merged:
+        for n, sy in enumerate(out):
+            for pos, k in enumerate(sy.staves):
+                staves[k].system, staves[k].pos = n, pos
+    return out
 
 
 def _joint_bars(syms: list[Sym], staves: list[Staff], sy: System, gray) -> None:
