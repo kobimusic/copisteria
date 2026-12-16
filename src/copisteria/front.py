@@ -337,16 +337,31 @@ def _braced(syms: list[Sym], a: Staff, b: Staff) -> bool:
     return False
 
 
-def _has_brace(syms: list[Sym], a: Staff, b: Staff) -> bool:
-    """Whether a keyboard brace (``grpSym_brace``, not a choir bracket) spans staves ``a`` and ``b``."""
+def _has_grp_sym(syms: list[Sym], a: Staff, b: Staff, cls: str) -> bool:
+    """Whether a specific group symbol (``grpSym_brace`` or ``grpSym_bracket``) spans staves ``a`` and ``b``."""
     for s in syms:
-        if s.cls != "grpSym_brace" or s.p < GRP_MIN_P:
+        if s.cls != cls or s.p < GRP_MIN_P:
             continue
         x0, y0, x1, y1 = s.box
         if y0 <= a.mid + a.sp and y1 >= b.mid - b.sp and x1 >= min(a.x0, b.x0) - 6 * a.sp and \
                 x0 <= min(a.x0, b.x0) + 3 * a.sp:
             return True
     return False
+
+
+def _opening_clef_kind(syms: list[Sym], st: Staff) -> str | None:
+    """First confident clef family letter (``G``, ``F``, ``C``) on ``st``, if detected."""
+    first_bar_x1 = syms[st.bars[0]].box[2] if st.bars else st.x1
+    cands = [
+        s for s in syms
+        if s.fam == "clef" and s.p >= 0.5
+        and st.y0 - st.sp <= s.cy <= st.y1 + st.sp
+        and st.x0 - 2 * st.sp <= s.cx <= first_bar_x1 + st.sp
+    ]
+    if not cands:
+        return None
+    name = min(cands, key=lambda s: s.cx).cls[len("clef_"):]
+    return name[0] if name and name[0] in ("G", "F", "C") else None
 
 
 INK_LINK = 0.85               # share of the gap a vertical ink run must cover to join two staves
@@ -555,29 +570,51 @@ def _systems(syms: list[Sym], staves: list[Staff], gray=None, ink: bool = False,
             systems[-1].staves.append(k)
         else:
             systems.append(System(staves=[k]))
+    def _build_columns(sy: System) -> None:
+        ref = max(sy.staves, key=lambda k: (sum(not syms[i].synthetic for i in staves[k].bars),
+                                            -sum(syms[i].synthetic for i in staves[k].bars)))
+        rb = [syms[i].box for i in staves[ref].bars]
+        sy.columns = [
+            [max(range(len(rb)), key=lambda j: min(syms[i].box[2], rb[j][2]) - max(syms[i].box[0], rb[j][0]))
+             for i in staves[k].bars]
+            for k in sy.staves
+        ]
+
+    # When revise.read_revised() supplies forced bar cuts, provisional systems must first be segmented without them
+    # so split Choir+Piano systems still have matching bar counts and rejoin; forced cuts are then applied once to
+    # the final merged systems.
+    defer_forced = bool(ink and _FORCED)
+    saved_bars = [(list(st.bars), st.x0, st.x1) for st in staves] if defer_forced else None
+    saved_boxes = {i: syms[i].box for st in staves for i in st.bars} if defer_forced else None
+
     for n, sy in enumerate(systems):
         for pos, k in enumerate(sy.staves):
             staves[k].system, staves[k].pos = n, pos
         ref = max(sy.staves, key=lambda k: (sum(not syms[i].synthetic for i in staves[k].bars),
                                             -sum(syms[i].synthetic for i in staves[k].bars)))
         if ink:
-            _segment(syms, staves, sy, gray)
+            _segment(syms, staves, sy, gray, forced=not defer_forced)
         elif gray is not None and len(sy.staves) > 1:
             _joint_bars(syms, staves, sy, gray)
         else:
             _reconcile(syms, staves, sy, ref)
-        # bar columns: every bar maps to the reference staff's bar it overlaps most in x
-        rb = [syms[i].box for i in staves[ref].bars]
-        cols = []
-        for k in sy.staves:
-            row = []
-            for i in staves[k].bars:
-                b = syms[i].box
-                ov = [min(b[2], r[2]) - max(b[0], r[0]) for r in rb]
-                row.append(max(range(len(rb)), key=lambda j: ov[j]))
-            cols.append(row)
-        sy.columns = cols
-    return _merge_split_braced_systems(syms, staves, systems)
+        _build_columns(sy)
+
+    systems = _merge_split_braced_systems(syms, staves, systems)
+
+    if defer_forced and saved_bars is not None and saved_boxes is not None:
+        for sy in systems:
+            if not _FORCED.get(sy.staves[0]):
+                continue
+            for k in sy.staves:
+                bars, x0, x1 = saved_bars[k]
+                staves[k].bars = list(bars)
+                staves[k].x0, staves[k].x1 = x0, x1
+                for i in bars:
+                    syms[i].box = saved_boxes[i]
+            _segment(syms, staves, sy, gray, forced=True)
+            _build_columns(sy)
+    return systems
 
 
 def _merge_split_braced_systems(syms: list[Sym], staves: list[Staff], systems: list[System]) -> list[System]:
@@ -588,7 +625,7 @@ def _merge_split_braced_systems(syms: list[Sym], staves: list[Staff], systems: l
         return systems
 
     def has_keyboard_brace(sy: System) -> bool:
-        return any(_has_brace(syms, staves[a], staves[b]) for a, b in zip(sy.staves, sy.staves[1:]))
+        return any(_has_grp_sym(syms, staves[a], staves[b], "grpSym_brace") for a, b in zip(sy.staves, sy.staves[1:]))
 
     def bar_starts(sy: System) -> list[float] | None:
         rows = [[syms[i].box[0] for i in staves[k].bars] for k in sy.staves if staves[k].bars]
@@ -608,8 +645,18 @@ def _merge_split_braced_systems(syms: list[Sym], staves: list[Staff], systems: l
             nxt = systems[idx + 1]
             if (len(cur.staves) >= 1 and len(nxt.staves) == 2
                     and not has_keyboard_brace(cur)
-                    and _has_brace(syms, staves[nxt.staves[0]], staves[nxt.staves[1]])):
-                cb, nb = bar_starts(cur), bar_starts(nxt)
+                    and _has_grp_sym(syms, staves[nxt.staves[0]], staves[nxt.staves[1]], "grpSym_brace")):
+                # A 2-staff system without a choir bracket could be a preceding piano grand staff whose brace was
+                # missed; only merge it when explicit non-keyboard clefs (e.g. G+G vocal duet) distinguish it.
+                maybe_piano = (
+                    len(cur.staves) == 2
+                    and not _has_grp_sym(syms, staves[cur.staves[0]], staves[cur.staves[1]], "grpSym_bracket")
+                    and (lambda c0, c1: c0 is None or c1 is None or (c0 == "G" and c1 == "F"))(
+                        _opening_clef_kind(syms, staves[cur.staves[0]]),
+                        _opening_clef_kind(syms, staves[cur.staves[1]]),
+                    )
+                )
+                cb, nb = (None, None) if maybe_piano else (bar_starts(cur), bar_starts(nxt))
                 if cb is not None and nb is not None and len(cb) == len(nb) and (len(cur.staves) >= 2 or len(cb) >= 3):
                     sp = sum(staves[k].sp for k in cur.staves + nxt.staves) / (len(cur.staves) + len(nxt.staves))
                     cx0 = min(staves[k].x0 for k in cur.staves)
@@ -623,14 +670,7 @@ def _merge_split_braced_systems(syms: list[Sym], staves: list[Staff], systems: l
                                   max(abs(d - med) for d in diffs) <= 0.6 * sp)
                     if abs(cx0 - nx0) <= 3.0 * sp and abs(cx1 - nx1) <= 2.5 * sp and bars_align:
                         cur.staves = cur.staves + nxt.staves
-                        ref = max(cur.staves, key=lambda k: (sum(not syms[i].synthetic for i in staves[k].bars),
-                                                             -sum(syms[i].synthetic for i in staves[k].bars)))
-                        rb = [syms[i].box for i in staves[ref].bars]
-                        cur.columns = [
-                            [max(range(len(rb)), key=lambda j: min(syms[i].box[2], rb[j][2]) - max(syms[i].box[0], rb[j][0]))
-                             for i in staves[k].bars]
-                            for k in cur.staves
-                        ]
+                        cur.columns = [list(range(len(cb))) for _ in cur.staves]
                         out.append(cur)
                         merged = True
                         idx += 2
@@ -836,7 +876,7 @@ def _ink_staves_from(page, gray, syms: list[Sym]) -> list[Staff] | None:
     return staves
 
 
-def _segment(syms: list[Sym], staves: list[Staff], sy: System, gray) -> None:
+def _segment(syms: list[Sym], staves: list[Staff], sy: System, gray, forced: bool = True) -> None:
     """A system's bars from the evidence of all its staves at once: a candidate x (a measure box's edge or a
     detected bar line) is a bar line where a vertical stroke crosses the staff's full height -- on most staves of a
     multi-staff system, with a detection behind it; on a single staff, a detection and the stroke (or a firm
@@ -899,7 +939,8 @@ def _segment(syms: list[Sym], staves: list[Staff], sy: System, gray) -> None:
             ok = (ink[0] and (firm >= 0.5 or len(edges) >= 2)) or firm >= 0.85
         if ok:
             cuts.append(x)
-    cuts = sorted(cuts + _FORCED.get(sy.staves[0], []))     # bar lines the readings showed were missed (revise.py)
+    if forced:
+        cuts = sorted(cuts + _FORCED.get(sy.staves[0], []))   # bar lines the readings showed were missed (revise.py)
     xs = [left, *cuts, right]
     # no bar is narrower than MEASURE_MIN_W staff spaces: a sliver (a double bar line's second stroke, the staff
     # lines running on past the last bar line) joins its neighbour

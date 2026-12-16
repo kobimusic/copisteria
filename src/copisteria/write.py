@@ -634,6 +634,8 @@ def _octave_is_expression_dash(s, st, texts: list, mask=None) -> bool:
     if any(OCTAVE_TEXT_RE.search(word) for word, _ in near_start):
         return False
     for word, box in near_start:
+        if sum(ch.isalpha() for ch in word) < max(2, 0.6 * len(word.replace(" ", ""))):
+            continue
         if EXPRESSION_DASH_RE.search(word):
             return True
         if mask is not None and _dashes_after(mask, box, sp) is not None:

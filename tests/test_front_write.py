@@ -447,24 +447,31 @@ def test_expression_dash_does_not_trigger_octave_shift():
     )
     assert octs == [4, 4] and shifts == []
 
+    # numeric text (e.g. bar number "12") near a genuine octave line's dashes must not suppress the shift
+    octs, shifts = _octave_spanner_notes(
+        [{"text": "12", "xyxy": [15, 75, 45, 89], "role": "dir"}],
+        image=Image.fromarray(page),
+    )
+    assert octs == [5, 5] and len(shifts) == 2
+
 
 def test_split_choir_and_braced_piano_systems_merge_when_barlines_align():
     import numpy as np
     from PIL import Image
 
-    def draw_score(piano_xs, choir_tops=(60, 140), piano_tops=(260, 340), brace_choir=False):
+    def draw_score(piano_xs, choir_tops=(60, 140), piano_tops=(260, 340), brace_choir=False,
+                   choir_grp=True, extra_dets=(), cuts=None, choir_xs=(60, 220, 390, 560)):
         page = np.full((460, 620), 255, np.uint8)
-        choir_xs = [60, 220, 390, 560]
         for top in choir_tops:
             for y in range(top, top + 50, 10):
-                page[y, 60:560] = 0
-        for x in (60, 220, 390, 559):
-            page[choir_tops[0]:choir_tops[-1] + 41, x] = 0           # choir barlines; gap above piano is white
+                page[y, choir_xs[0]:choir_xs[-1]] = 0
+        for x in choir_xs:
+            page[choir_tops[0]:choir_tops[-1] + 41, min(x, 619)] = 0    # choir barlines; gap above piano is white
         for top in piano_tops:
             for y in range(top, top + 50, 10):
                 page[y, piano_xs[0]:piano_xs[-1]] = 0
         for x in piano_xs:
-            page[piano_tops[0]:piano_tops[-1] + 41, min(x, 619)] = 0  # grand-staff barlines across RH+LH
+            page[piano_tops[0]:piano_tops[-1] + 41, min(x, 619)] = 0    # grand-staff barlines across RH+LH
         dets = [d for top in choir_tops for d in staff_row(top, choir_xs)] + \
             [d for top in piano_tops for d in staff_row(top, piano_xs)] + \
             [det("grpSym_brace", (45, piano_tops[0], 58, piano_tops[-1] + 40))]
@@ -476,15 +483,32 @@ def test_split_choir_and_braced_piano_systems_merge_when_barlines_align():
             for a, b in zip(piano_xs, piano_xs[1:]):
                 cx = (a + b) / 2
                 dets.append(det("note_quarter", (cx - 5, top + 15, cx + 5, top + 25), staff_position=0))
-        if len(choir_tops) == 2:
+        if choir_grp and len(choir_tops) == 2:
             cls = "grpSym_brace" if brace_choir else "grpSym_bracket"
             dets.append(det(cls, (45, choir_tops[0], 58, choir_tops[-1] + 40)))
-        return front.build(dets, 620, 460, image=Image.fromarray(page))
+        dets.extend(extra_dets)
+        return front.build(dets, 620, 460, image=Image.fromarray(page), cuts=cuts)
 
     # bracketed choir + braced piano with aligned barlines and white gap -> merged into one 4-staff system
     merged = draw_score([60, 220, 390, 560])
     assert [sy.staves for sy in merged.systems] == [[0, 1, 2, 3]]
     assert [(st.system, st.pos) for st in merged.staves] == [(0, 0), (0, 1), (0, 2), (0, 3)]
+
+    # forced bar cuts (from revise.read_revised) still rejoin and apply to all 4 merged staves
+    revised = draw_score(
+        [60, 220, 390, 560],
+        extra_dets=[
+            det("note_quarter", (95, top + 15, 105, top + 25), staff_position=0)
+            for top in (60, 140, 260, 340)
+        ] + [
+            det("note_quarter", (180, top + 15, 190, top + 25), staff_position=0)
+            for top in (60, 140, 260, 340)
+        ],
+        cuts={0: [140.0]},
+    )
+    assert [sy.staves for sy in revised.systems] == [[0, 1, 2, 3]]
+    assert [len(st.bars) for st in revised.staves] == [4, 4, 4, 4]
+    assert revised.systems[0].columns == [[0, 1, 2, 3]] * 4
 
     # misaligned barlines -> stays two separate systems
     unaligned = draw_score([60, 260, 430, 560])
@@ -493,3 +517,18 @@ def test_split_choir_and_braced_piano_systems_merge_when_barlines_align():
     # two stacked braced piano systems -> never merged even with identical barlines
     stacked_piano = draw_score([60, 220, 390, 560], brace_choir=True)
     assert [sy.staves for sy in stacked_piano.systems] == [[0, 1], [2, 3]]
+
+    # two consecutive piano systems where the first brace was missed -> stays separate
+    missed_brace = draw_score([60, 220, 390, 560], choir_grp=False)
+    assert [sy.staves for sy in missed_brace.systems] == [[0, 1], [2, 3]]
+    missed_brace_gf = draw_score(
+        [60, 220, 390, 560],
+        choir_grp=False,
+        extra_dets=[det("clef_G2", (65, 60, 78, 100)), det("clef_F4", (65, 140, 78, 180))],
+    )
+    assert [sy.staves for sy in missed_brace_gf.systems] == [[0, 1], [2, 3]]
+
+    # shifted narrow bar boundaries still map 1-to-1 by bar index (not overlap)
+    shifted = draw_score([75, 175, 195, 415], choir_xs=(60, 160, 180, 400))
+    assert [sy.staves for sy in shifted.systems] == [[0, 1, 2, 3]]
+    assert shifted.systems[0].columns == [[0, 1, 2]] * 4
