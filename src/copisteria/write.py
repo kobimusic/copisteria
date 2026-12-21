@@ -1635,13 +1635,13 @@ def _note(meas, e: Event, dur: int, voice: int, staff_no, whole_rest: bool = Fal
         _sub(ne, "rest", **({"measure": "yes"} if e.kind == "mrest" else {}))
     elif e.unpitched:
         up = _sub(ne, "unpitched")
-        _sub(up, "display-step", e.step); _sub(up, "display-octave", e.octave)
+        _sub(up, "display-step", e.step); _sub(up, "display-octave", max(0, min(9, e.octave)))
     else:
         p = _sub(ne, "pitch")
         _sub(p, "step", e.step)
         if e.alter:
             _sub(p, "alter", e.alter)
-        _sub(p, "octave", e.octave)
+        _sub(p, "octave", max(0, min(9, e.octave)))
     if e.grace == "none":
         _sub(ne, "duration", dur)
     if e.tie_stop:

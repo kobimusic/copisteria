@@ -383,3 +383,28 @@ def test_a_pale_opening_line_joins_two_staves_and_a_white_gap_does_not():
     pale = front.build(dets, 620, 360, image=Image.fromarray(page))
     assert [len(sy.staves) for sy in white.systems] == [1, 1]
     assert [len(sy.staves) for sy in pale.systems] == [2]
+
+
+def test_written_octaves_are_clamped_to_musicxml_range():
+    dets = staff_row(100, [0, 200]) + [
+        det("note_quarter", (40, 115, 50, 125), staff_position=-20),
+        det("note_quarter", (90, 115, 100, 125), staff_position=20),
+        det("note_quarter", (140, 115, 150, 125), staff_position=0),
+    ]
+    L = front.build(dets, 300, 300)
+    tok = _tokens(L, clef=lambda s: "F4_15b")
+    for s in L.syms:
+        if s.fam == "note":
+            tok[s.i]["pos"]["v"] = -20 if s.cx < 70 else (70 if s.cx < 120 else 0)
+    root = ET.fromstring(write.write(_reading(L, tok)).split("\n", 2)[2])
+    octaves = [int(el.text) for el in root.findall(".//note/pitch/octave")]
+    assert octaves == [0, 9, 1]
+
+    # Unpitched display-octave is also clamped to [0, 9]
+    tok_perc = _tokens(L, clef=lambda s: "perc")
+    for s in L.syms:
+        if s.fam == "note":
+            tok_perc[s.i]["pos"]["v"] = -40 if s.cx < 70 else (60 if s.cx < 120 else 0)
+    root_perc = ET.fromstring(write.write(_reading(L, tok_perc)).split("\n", 2)[2])
+    display_octaves = [int(el.text) for el in root_perc.findall(".//note/unpitched/display-octave")]
+    assert display_octaves == [0, 9, 4]
