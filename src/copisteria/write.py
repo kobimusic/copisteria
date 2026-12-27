@@ -343,7 +343,7 @@ def _events(rd: Reading, staff: int, bar: int, clef: str, key: int, texts) -> tu
     syms = [s for s in L.syms if s.staff == staff and s.bar == bar and _real(rd, s.i) and s.fam != "measure"]
     syms.sort(key=lambda s: s.cx)
     clef_changes = sorted((s.cx, _clef_of_cls(_cls(rd, s.i))) for s in syms if _fam(_cls(rd, s.i)) == "clef")
-    notes_x = [s.cx for s in syms if _fam(_cls(rd, s.i)) in ("note", "rest")]
+    notes_x = [s.cx for s in syms if _fam(_cls(rd, s.i)) in ("note", "rest", "mRest", "multiRest")]
     first_x = min(notes_x) if notes_x else math.inf
     mid_clefs = [(x, c) for x, c in clef_changes if x > first_x]
     events: list[Event] = []

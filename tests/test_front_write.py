@@ -274,6 +274,24 @@ def test_a_keyboard_part_that_enters_late_declares_its_staves(monkeypatch):
     assert piano.findtext("measure/attributes/staves") == "2"          # ... and says there that it has two staves
 
 
+def test_a_clef_after_a_whole_bar_rest_holds_from_the_next_bar():
+    for rest in ("mRest_measure", "multiRest"):
+        dets = staff_row(100, [0, 150, 300]) + [
+            det(rest, (70, 110, 80, 120)),
+            det("clef_G2", (130, 100, 140, 140)),
+            det("note_quarter", (200, 115, 210, 125), staff_position=0),
+        ]
+        L = front.build(dets, 400, 300)
+        tok = _tokens(L, clef=lambda s: "F4" if s.box[0] < 150 else None)
+        for s in L.syms:
+            if s.fam in ("clef", "mRest", "multiRest"):
+                tok[s.i] = {"real": {"p": 1.0, "det": 1.0, "ev": 0}, "cls": {"v": s.cls}}
+        root = ET.fromstring(write.write(_reading(L, tok)).split("\n", 2)[2])
+        m1, m2 = root.findall("part/measure")
+        assert [c.findtext("sign") for c in m1.findall(".//clef")] == ["F", "G"]
+        assert [(p.findtext("step"), p.findtext("octave")) for p in m2.findall("note/pitch")] == [("B", "4")]
+
+
 def _parts(L, tok):
     """Per part: its staves, and per bar whether it sounds."""
     root = ET.fromstring(write.write(_reading(L, tok)).split("\n", 2)[2])
