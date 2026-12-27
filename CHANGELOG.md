@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Writer: a tie is kept only where the page agrees: a curve between its heads, or nothing against it (#7).
+- Writer: a clef printed after a whole-bar rest, or a multi-measure rest, holds for the notes after it.
 - Scan: a PDF page set upright by `/Rotate` is read as the page shows it (#5).
 - Writer and front end, choral scores (#2): a part that enters late gives its staves in its first bar; a system that
   hides staves is placed among the fullest system's by what its staves say; a system's opening line is found past a
