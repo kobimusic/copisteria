@@ -67,3 +67,21 @@ def test_a_page_read_at_the_first_reads_size_is_read_once(tmp_path, monkeypatch)
     monkeypatch.setattr("copisteria.vision.page.staves.find_staves", lambda im: SimpleNamespace(spacing=7.25))
     _, imgsz = pipeline.detections(png, want_size=True)
     assert imgsz == 2048 and sizes == [2048]
+
+
+def _note(x, y=100.0, conf=0.9, w=12.0, h=10.0, cls="note_eighth"):
+    return {"cls": cls, "conf": conf, "xyxy": [x, y, x + w, y + h], "bbox": [x, y, w, h]}
+
+
+def test_a_symbol_beside_a_peak_is_kept_where_the_page_bears_it_out():
+    page = [_note(0), _note(40), _note(80)]
+
+    def kept(d, obj, pc, beside_measure=False):
+        return detect._held_to_page([d], [obj], [pc], [beside_measure], page) == [d]
+
+    assert kept(_note(120), 0.95, 0.6) and kept(_note(120), 0.4, 0.95)        # one stage is really sure
+    assert not kept(_note(120), 0.7, 0.7)                                     # neither is: a smudge, a finger number
+    assert kept(_note(120), 0.4, 0.7, beside_measure=True)                    # hidden by a bar's own box (#15)
+    assert not kept(_note(120, w=40.0), 0.95, 0.95)                           # not the size its class has here
+    assert not kept(_note(42), 0.95, 0.95)                                    # a note is already read there
+    assert not kept(_note(120, cls="dynam_f"), 0.95, 0.95)                    # only notes, rests and accidentals
