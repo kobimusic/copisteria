@@ -383,3 +383,22 @@ def test_a_pale_opening_line_joins_two_staves_and_a_white_gap_does_not():
     pale = front.build(dets, 620, 360, image=Image.fromarray(page))
     assert [len(sy.staves) for sy in white.systems] == [1, 1]
     assert [len(sy.staves) for sy in pale.systems] == [2]
+
+
+def _eighths(n, bar_len):
+    from fractions import Fraction
+    evs = [write.Event(x=float(20 * k), kind="note", typ="eighth", tup="3/2" if k < 3 else "none", onset=0.0,
+                       onset_p=1.0) for k in range(n)]
+    write._plain_if_full(evs, Fraction(bar_len))
+    return [e.tup for e in evs], [e.onset for e in evs]
+
+
+def test_written_values_that_fill_the_bar_are_plain():
+    # a fingering "3" beside a head read as a tuplet's number: six eighths already fill 3/4
+    tups, onsets = _eighths(6, 3)
+    assert tups == ["none"] * 6 and onsets == [0.0, 0.5, 1.0, 1.5, 2.0, 2.5]
+
+
+def test_a_real_triplet_stays():
+    # three triplet eighths and two plain ones fill 2/4; written, they come to two and a half quarters
+    assert _eighths(5, 2)[0] == ["3/2"] * 3 + ["none"] * 2
