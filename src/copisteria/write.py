@@ -494,6 +494,7 @@ def _voices(events: list[Event], sp: float, single_staff_part: bool = True,
                 score.append(sc)
         elif ONSET_GAPS:
             _tuplets_from_onsets(order)
+        _plain_if_full(order, bar_len)
         out = []
         cursor = Fraction(0)
         for e in order:
@@ -947,6 +948,23 @@ def _decode_rhythm(order: list, strict: bool = False, bar_len: Fraction | None =
         if i < len(picks):
             e.tup = choices[i][picks[i]]
     return total
+
+
+def _plain_if_full(order: list, bar_len: Fraction | None) -> None:
+    """A voice whose written values already fill the bar exactly has no tuplet: any ratio would leave it short. A
+    fingering "3" beside a head looks like a tuplet's number, and this tells the two apart. Every event then
+    starts where the one before it ends."""
+    evs = [e for e in order if e.grace == "none" and e.kind in ("note", "rest")]
+    if not bar_len or all(e.tup == "none" for e in evs) or any(e.kind == "mrest" for e in order):
+        return
+    if sum((_duration(e.typ, e.dots, "none") for e in evs), Fraction(0)) != bar_len:
+        return
+    at = Fraction(0)
+    for e in evs:
+        e.tup = "none"
+        if e.onset is not None:
+            e.onset, e.onset_p = float(at), 1.0
+        at += _duration(e.typ, e.dots, "none")
 
 
 def _tuplets_from_onsets(order: list) -> None:
