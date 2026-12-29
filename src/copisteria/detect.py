@@ -20,6 +20,7 @@ BESIDE_P = 0.5          # the class probability such a symbol needs
 BESIDE_SCORE = 0.05     # and its objectness x class probability, except beside a measure's peak
 BESIDE_SURE = (0.8, 0.85)   # and, except beside a measure's peak, one of the two: this objectness or this class probability
 BESIDE_SIZE = (0.6, 1.6)    # and its size, over the median of its class on the page
+MEASURE_LOW = 0.5       # a measure box lower than this, over the median of the page's, is no measure
 SPACE_AGREE = 0.25      # the ink's staff space stands while the measure boxes' is within a quarter of it
 
 
@@ -51,9 +52,24 @@ def _iou(a, b) -> float:
     return w * h / ((a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - w * h)
 
 
-def _held_to_page(found: list[dict], obj: list[float], pc: list[float], beside: list[bool], dets: list[dict]) -> list[dict]:
+def _too_low(heights, sure):
+    """Which boxes are too low for a measure: a note in the middle of its bar can take the measure's name, for that
+    is where measures have their centre. ``sure``: the boxes that surely are measures."""
+    return heights < MEASURE_LOW * heights[sure].median() if sure.any() else sure
+
+
+def _resized(d: dict, size: list[float]) -> dict:
+    """The same symbol with a box of the usual ``size`` around its centre."""
+    (x, y, w, h), (w2, h2) = d["bbox"], size
+    x, y = x + (w - w2) / 2, y + (h - h2) / 2
+    return {**d, "bbox": [x, y, w2, h2], "xyxy": [round(v, 1) for v in (x, y, x + w2, y + h2)]}
+
+
+def _held_to_page(found: list[dict], obj: list[float], pc: list[float], beside: list[bool], dets: list[dict],
+                  blended: list[bool] | None = None) -> list[dict]:
     """Which symbols found beside a peak the page bears out (Detector.beside_peaks). ``obj``, ``pc``: their
-    objectness and class probability; ``beside``: whether the peak is a measure's; ``dets``: the usual detections."""
+    objectness and class probability; ``beside``: whether the peak is a measure's; ``dets``: the usual detections;
+    ``blended``: whether the box is a mean of the symbol's and its measure's, so that only its centre counts."""
     sizes: dict = {}
     for d in dets:
         if d["conf"] >= 0.5:
@@ -69,6 +85,8 @@ def _held_to_page(found: list[dict], obj: list[float], pc: list[float], beside: 
         size = median.get(d["cls"]) or median.get(fam)
         if fam not in BESIDE or not size:
             continue
+        if blended and blended[i]:
+            d = _resized(d, size)
         sure = obj[i] >= BESIDE_SURE[0] or pc[i] >= BESIDE_SURE[1]
         if not beside[i] and not (sure and obj[i] * pc[i] >= BESIDE_SCORE):
             continue
@@ -149,15 +167,22 @@ class Detector:
         def second_stage(cells):
             cy, cx = cells // W, cells % W
             cls, ref, attr, reg = m._run(o, cy[None], cx[None], torch.zeros_like(cells, dtype=torch.bool)[None])
-            pc, c = torch.softmax(cls[0].float(), -1)[:, :m.n_cls].max(-1)
+            p = torch.softmax(cls[0].float(), -1)[:, :m.n_cls]
+            pc, c = p.max(-1)
             r = reg[0].float() + ref[0].float()[:, [2, 3, 0, 1]]
             w, h = torch.exp(r[:, 0]) * m.stride, torch.exp(r[:, 1]) * m.stride
             x, y = (cx.float() + r[:, 2]) * m.stride, (cy.float() + r[:, 3]) * m.stride
-            return torch.stack([x - w / 2, y - h / 2, x + w / 2, y + h / 2], 1), pc, c, attr[0].float()
+            return torch.stack([x - w / 2, y - h / 2, x + w / 2, y + h / 2], 1), pc, c, attr[0].float(), p
 
         with torch.no_grad():
-            _, pc, c, _ = second_stage(peak)
-            measure = torch.tensor([k == "measure" for k in self.classes], device=c.device)[c] & (score * pc > 0.3)
+            first = second_stage(peak)
+            _, pc, c, _, p = first
+            measures = torch.tensor([k == "measure" for k in self.classes], device=peak.device)
+            low = measures[c] & _too_low(first[0][:, 3] - first[0][:, 1], measures[c] & (score * pc >= 0.5))
+            # what lies under a measure of the size of a note: the likeliest class but for the measure
+            under, second = (p.masked_fill(measures, 0.0) / (1 - (p * measures).sum(-1, keepdim=True)).clamp(min=1e-6)).max(-1)
+            hidden = (first[0], torch.where(low, under, 0.0), second, first[3])
+            measure = measures[c] & (score * pc > 0.3)
             flat = obj.reshape(-1)
             by_measure = torch.zeros_like(flat, dtype=torch.bool)
             near = torch.zeros_like(flat, dtype=torch.bool)
@@ -169,13 +194,15 @@ class Detector:
                     by_measure[(y * W + x)[ok & measure]] = True
             near[peak] = False
             cells = (near & (flat > 0.02)).nonzero()[:, 0]
-            if not len(cells):
-                return []
-            boxes, pc, c, attr = (v[len(peak):] for v in second_stage(torch.cat([peak, cells])))
+            beside = (v[len(peak):] for v in second_stage(torch.cat([peak, cells]))[:4])
+            boxes, pc, c, attr = (torch.cat(v) for v in zip(hidden, beside))
+            cells = torch.cat([peak, cells])
             keep = pc >= BESIDE_P
-            boxes, pc, c, attr, cells = boxes[keep], pc[keep], c[keep], attr[keep], cells[keep]
+            blended = torch.cat([low, torch.zeros(len(cells) - len(low), dtype=torch.bool, device=low.device)])
+            boxes, pc, c, attr, cells, blended = (v[keep] for v in (boxes, pc, c, attr, cells, blended))
         found = self._records({"boxes": boxes, "scores": pc, "cls": c, "attrs": attr}, s)
-        return _held_to_page(found, flat[cells].tolist(), pc.tolist(), by_measure[cells].tolist(), dets)
+        return _held_to_page(found, flat[cells].tolist(), pc.tolist(), by_measure[cells].tolist(), dets,
+                             blended.tolist())
 
     def features(self, f, boxes, H: int, W: int) -> np.ndarray:
         """The FPN map bilinearly sampled at each box's centre (model-input pixels) -> float16 [n, C]."""
