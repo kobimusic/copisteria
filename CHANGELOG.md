@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Detector: a note, rest or accidental whose centre lies beside a stronger peak, as a bar's own, is read too (#15).
 - Writer: a tie is kept only where the page agrees: a curve between its heads, or nothing against it (#7).
 - Scan: a PDF page set upright by `/Rotate` is read as the page shows it (#5).
 - Writer and front end, choral scores (#2): a part that enters late gives its staves in its first bar; a system that
