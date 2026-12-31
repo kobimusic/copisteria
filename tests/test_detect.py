@@ -85,3 +85,6 @@ def test_a_symbol_beside_a_peak_is_kept_where_the_page_bears_it_out():
     assert not kept(_note(120, w=40.0), 0.95, 0.95)                           # not the size its class has here
     assert not kept(_note(42), 0.95, 0.95)                                    # a note is already read there
     assert not kept(_note(120, cls="dynam_f"), 0.95, 0.95)                    # only notes, rests and accidentals
+    assert kept(_note(120, w=14.0, cls="note_whole"), 0.95, 0.95)             # the page's only whole note: the other notes' size
+    assert not kept(_note(120, w=40.0, cls="note_whole"), 0.95, 0.95)
+    assert not kept(_note(120, cls="rest_half"), 0.95, 0.95)                  # a lone rest has nothing to be held to

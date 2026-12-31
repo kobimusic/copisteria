@@ -58,8 +58,8 @@ def _held_to_page(found: list[dict], obj: list[float], pc: list[float], beside: 
     for d in dets:
         if d["conf"] >= 0.5:
             sizes.setdefault(d["cls"], []).append(d["bbox"][2:])
-            if d["cls"].startswith("accid_"):
-                sizes.setdefault("accid", []).append(d["bbox"][2:])
+            if (f := d["cls"].partition("_")[0]) in ("accid", "note"):     # rests differ too much in size
+                sizes.setdefault(f, []).append(d["bbox"][2:])
     median = {k: [float(q) for q in np.median(np.array(v), axis=0)] for k, v in sizes.items()}
     held = [(BESIDE[f], d["xyxy"]) for d in dets if (f := d["cls"].partition("_")[0]) in BESIDE and d["conf"] > 0.05]
     out: list[dict] = []
@@ -134,8 +134,8 @@ class Detector:
         cells whatever the class, so a sign beside a measure box's centre (the middle line, mid-bar) is never
         proposed (#15). Here the 8 cells around each peak go through the second stage too. What they add needs one
         stage that is really sure (a slash, a smudge or a finger number leaves both in doubt), the size its class has
-        on this page (an accidental: its class, else its family), and nothing of its kind already read there. The
-        usual detections are left exactly as they are."""
+        on this page (a note or an accidental: its class, else its family), and nothing of its kind already read
+        there. The usual detections are left exactly as they are."""
         from .detector.small.arch2 import PeakRelational, _peaks
         torch, m = self.torch, self.model
         if not isinstance(m, PeakRelational) or not dets:
